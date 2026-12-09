@@ -1,0 +1,25 @@
+name: Stepper
+options:
+  bundleIdPrefix: com.stepper
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    PRODUCT_BUNDLE_IDENTIFIER: com.stepper.app
+    MARKETING_VERSION: "1.1.0"
+    CURRENT_PROJECT_VERSION: "2"
+targets:
+  Stepper:
+    type: application
+    platform: iOS
+    sources:
+      - path: Stepper
+    info:
+      path: Stepper/Info.plist
+      properties:
+        CFBundleDisplayName: 梯步 Stepper
+        NSMotionUsageDescription: 用于识别爬楼梯步态、气压高度变化与电梯下行状态
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
