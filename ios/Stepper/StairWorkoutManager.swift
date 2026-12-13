@@ -1,7 +1,6 @@
 import Foundation
 import CoreMotion
 import UIKit
-import Combine
 
 @MainActor
 final class StairWorkoutManager: ObservableObject {
@@ -31,14 +30,19 @@ final class StairWorkoutManager: ObservableObject {
     private var store: WorkoutStore?
     private var healthSync: HealthSyncManager?
     private var timer: Timer?
+
     private var workoutStartDate = Date()
     private var currentSetStartDate = Date()
     private var currentSetActiveSeconds = 0
+    private var lastTickDate = Date()
     private var lastStepDate: Date?
     private var lastReportedFloor = 0
-    private var basePedometerSteps = 0
-    private var basePedometerFloors = 0
-    private var elevatorPulseStart: Date?
+
+    // Positive-only climb accumulation (works even when starting from negative altitude)
+    private var lastAltimeterAltitude: Double?
+    private var totalClimbMeters = 0.0
+    private var currentSetClimbMeters = 0.0
+    private var waitPeakAltitude: Double?
 
     private let impactLight = UIImpactFeedbackGenerator(style: .light)
     private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
@@ -49,16 +53,19 @@ final class StairWorkoutManager: ObservableObject {
         self.healthSync = healthSync
     }
 
+    /// Only runs high-frequency motion updates while CalibrationView is visible to save battery.
     func startCalibrationPreview() {
-        guard !isRunning else { return }
-        startMotionUpdates()
-        startAltimeterUpdates()
+        startMotionPreviewUpdates()
+        if !isRunning {
+            startAltimeterUpdates()
+        }
     }
 
     func stopCalibrationPreview() {
-        guard !isRunning else { return }
         motionManager.stopDeviceMotionUpdates()
-        altimeter.stopRelativeAltitudeUpdates()
+        if !isRunning {
+            altimeter.stopRelativeAltitudeUpdates()
+        }
     }
 
     func startWorkout() {
@@ -66,6 +73,7 @@ final class StairWorkoutManager: ObservableObject {
         let now = Date()
         workoutStartDate = now
         currentSetStartDate = now
+        lastTickDate = now
         activeDurationSeconds = 0
         totalDurationSeconds = 0
         currentSetIndex = 1
@@ -76,18 +84,21 @@ final class StairWorkoutManager: ObservableObject {
         estimatedTotalFloors = 0.0
         estimatedCaloriesKcal = 0.0
         lastReportedFloor = 0
-        basePedometerSteps = 0
-        basePedometerFloors = 0
         lastStepDate = nil
-        elevatorPulseStart = nil
+
+        lastAltimeterAltitude = nil
+        totalClimbMeters = 0.0
+        currentSetClimbMeters = 0.0
+        waitPeakAltitude = nil
+        relativeAltitudeMeters = 0.0
 
         isRunning = true
         isPausedManually = false
         phase = .waiting
 
+        // Low-power hardware coprocessor + barometer only (no 50Hz gyro during workout!)
         startPedometerUpdates(from: now)
         startAltimeterUpdates()
-        startMotionUpdates()
 
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -100,14 +111,14 @@ final class StairWorkoutManager: ObservableObject {
     func togglePause() {
         guard isRunning else { return }
         isPausedManually.toggle()
+        lastTickDate = Date()
         if isPausedManually {
             phase = .waiting
-            elevatorPulseStart = nil
         }
     }
 
     func completeCurrentSetManually() {
-        guard isRunning, currentSetSteps >= 5 else { return }
+        guard isRunning, (currentSetSteps >= 5 || currentSetClimbMeters >= 1.5) else { return }
         finalizeCurrentSet(at: Date())
         phase = .waiting
     }
@@ -115,17 +126,17 @@ final class StairWorkoutManager: ObservableObject {
     func stopWorkout() {
         guard isRunning else { return }
         let now = Date()
-        if currentSetSteps >= 5 {
+        if currentSetSteps >= 5 || currentSetClimbMeters >= 1.5 {
             finalizeCurrentSet(at: now)
         }
 
-        if totalSteps > 0, let store {
+        if (totalSteps > 0 || totalClimbMeters > 0.5), let store {
             let session = WorkoutSession(
                 id: UUID(),
                 startedAt: workoutStartDate,
                 endedAt: now,
-                activeDurationSeconds: activeDurationSeconds,
-                totalDurationSeconds: totalDurationSeconds,
+                activeDurationSeconds: effectiveActiveSeconds(),
+                totalDurationSeconds: max(1, Int(now.timeIntervalSince(workoutStartDate))),
                 totalSteps: totalSteps,
                 estimatedFloors: estimatedTotalFloors,
                 estimatedCaloriesKcal: estimatedCaloriesKcal,
@@ -170,6 +181,7 @@ final class StairWorkoutManager: ObservableObject {
         let now = Date()
         if phase == .elevatorDown || (phase == .waiting && currentSetSteps == 0 && !completedSets.isEmpty) {
             currentSetStartDate = now
+            waitPeakAltitude = nil
             triggerHaptic(.newSet)
         }
         phase = .climbing
@@ -178,15 +190,11 @@ final class StairWorkoutManager: ObservableObject {
         totalSteps = cumulativeSteps
         currentSetSteps += delta
 
-        let stepsPerFloor = max(1, store?.config.stepsPerFloor ?? 18)
-        let altFloors = data.floorsAscended?.doubleValue ?? 0.0
-        let stepFloors = Double(totalSteps) / Double(stepsPerFloor)
-        estimatedTotalFloors = altFloors > 0 ? max(altFloors, stepFloors * 0.5) : stepFloors
-
-        let wholeFloor = Int(estimatedTotalFloors)
-        if wholeFloor > lastReportedFloor {
-            lastReportedFloor = wholeFloor
-            triggerHaptic(.floorMilestone)
+        // Fallback if device lacks barometer
+        if !hasAltimeter {
+            let stepsPerFloor = max(1, store?.config.stepsPerFloor ?? 18)
+            estimatedTotalFloors = Double(totalSteps) / Double(stepsPerFloor)
+            checkFloorMilestone()
         }
         recalculateCalories()
     }
@@ -194,17 +202,63 @@ final class StairWorkoutManager: ObservableObject {
     private func startAltimeterUpdates() {
         guard CMAltimeter.isRelativeAltitudeAvailable() else { return }
         altimeter.startRelativeAltitudeUpdates(to: .main) { [weak self] data, _ in
-            guard let data else { return }
-            self?.relativeAltitudeMeters = data.relativeAltitude.doubleValue
+            guard let self, let data else { return }
+            let alt = data.relativeAltitude.doubleValue
+            self.relativeAltitudeMeters = alt
+
+            guard self.isRunning, !self.isPausedManually else { return }
+            self.handleAltitudeSample(alt)
         }
     }
 
-    private func startMotionUpdates() {
+    private func handleAltitudeSample(_ alt: Double) {
+        guard let prev = lastAltimeterAltitude else {
+            lastAltimeterAltitude = alt
+            return
+        }
+
+        let delta = alt - prev
+        // Filter tiny barometer jitter (< 0.25m)
+        if abs(delta) < 0.25 {
+            return
+        }
+        lastAltimeterAltitude = alt
+
+        let now = Date()
+        let hasRecentStep = lastStepDate.map { now.timeIntervalSince($0) <= 6.0 } ?? false
+
+        if delta > 0 {
+            // Positive climb delta works from ANY altitude (including negative values!)
+            if hasRecentStep || phase == .climbing {
+                totalClimbMeters += delta
+                currentSetClimbMeters += delta
+
+                let metersPerFloor = max(1.0, store?.config.metersPerFloor ?? 3.0)
+                estimatedTotalFloors = totalClimbMeters / metersPerFloor
+                checkFloorMilestone()
+                recalculateCalories()
+            }
+        } else {
+            // Altitude is dropping: detect elevator descent when standing still
+            if !hasRecentStep {
+                let peak = waitPeakAltitude ?? prev
+                if alt > peak { waitPeakAltitude = alt }
+                if (peak - alt) >= 2.0 && phase != .elevatorDown {
+                    phase = .elevatorDown
+                    triggerHaptic(.elevator)
+                    if currentSetSteps >= 5 || currentSetClimbMeters >= 1.5 {
+                        finalizeCurrentSet(at: now)
+                    }
+                }
+            }
+        }
+    }
+
+    private func startMotionPreviewUpdates() {
         guard motionManager.isDeviceMotionAvailable else { return }
-        motionManager.deviceMotionUpdateInterval = 0.02
+        motionManager.deviceMotionUpdateInterval = 0.05 // 20Hz only in Calibration tab
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let self, let motion else { return }
-            // Project userAcceleration (in G) onto gravity vector; invert so upward = positive
             let g = motion.gravity
             let a = motion.userAcceleration
             let rawVert = -(a.x * g.x + a.y * g.y + a.z * g.z)
@@ -214,56 +268,29 @@ final class StairWorkoutManager: ObservableObject {
             if self.accelWaveform.count > 100 {
                 self.accelWaveform.removeFirst(self.accelWaveform.count - 100)
             }
-
-            if self.isRunning && !self.isPausedManually {
-                self.checkElevatorPulse(verticalG: self.verticalAccelG)
-            }
-        }
-    }
-
-    private func checkElevatorPulse(verticalG: Double) {
-        let now = Date()
-        let noRecentSteps = lastStepDate == nil || now.timeIntervalSince(lastStepDate!) >= 1.5
-        let threshold = store?.config.elevatorDownThresholdG ?? -0.02
-
-        if phase == .waiting && noRecentSteps {
-            if verticalG <= threshold {
-                if let start = elevatorPulseStart {
-                    if now.timeIntervalSince(start) >= 0.25 {
-                        phase = .elevatorDown
-                        elevatorPulseStart = nil
-                        triggerHaptic(.elevator)
-                        if currentSetSteps >= 5 {
-                            finalizeCurrentSet(at: now)
-                        }
-                    }
-                } else {
-                    elevatorPulseStart = now
-                }
-            } else {
-                elevatorPulseStart = nil
-            }
-        } else {
-            elevatorPulseStart = nil
         }
     }
 
     private func onTick() {
         guard isRunning else { return }
         let now = Date()
+        let tickDelta = max(0, Int(now.timeIntervalSince(lastTickDate)))
+        lastTickDate = now
         totalDurationSeconds = max(0, Int(now.timeIntervalSince(workoutStartDate)))
 
         guard !isPausedManually else { return }
         if phase == .climbing {
-            activeDurationSeconds += 1
-            currentSetActiveSeconds += 1
+            let addSec = min(tickDelta, 5) // avoid huge jump if woken from background
+            activeDurationSeconds += addSec
+            currentSetActiveSeconds += addSec
             recalculateCalories()
 
             if let last = lastStepDate, now.timeIntervalSince(last) >= 4.0 {
                 phase = .waiting
+                waitPeakAltitude = relativeAltitudeMeters
             }
         } else if phase == .waiting,
-                  currentSetSteps >= 5,
+                  (currentSetSteps >= 5 || currentSetClimbMeters >= 1.5),
                   let last = lastStepDate {
             let autoSplit = Double(store?.config.autoSplitSeconds ?? 15)
             if now.timeIntervalSince(last) >= autoSplit {
@@ -273,30 +300,63 @@ final class StairWorkoutManager: ObservableObject {
     }
 
     private func finalizeCurrentSet(at endDate: Date) {
-        let stepsPerFloor = max(1, store?.config.stepsPerFloor ?? 18)
+        let setFloors: Double
+        if hasAltimeter && currentSetClimbMeters > 0 {
+            let metersPerFloor = max(1.0, store?.config.metersPerFloor ?? 3.0)
+            setFloors = currentSetClimbMeters / metersPerFloor
+        } else {
+            let stepsPerFloor = max(1, store?.config.stepsPerFloor ?? 18)
+            setFloors = Double(currentSetSteps) / Double(stepsPerFloor)
+        }
+
+        let setDuration = max(1, currentSetActiveSeconds > 0 ? currentSetActiveSeconds : Int(Double(currentSetSteps) / 1.8))
         let set = ClimbSet(
             setIndex: currentSetIndex,
             steps: currentSetSteps,
-            estimatedFloors: Double(currentSetSteps) / Double(stepsPerFloor),
-            durationSeconds: max(1, currentSetActiveSeconds),
+            estimatedFloors: setFloors,
+            durationSeconds: setDuration,
             startedAt: currentSetStartDate,
             endedAt: endDate
         )
         completedSets.append(set)
         currentSetIndex += 1
         currentSetSteps = 0
+        currentSetClimbMeters = 0.0
         currentSetActiveSeconds = 0
     }
 
+    private func checkFloorMilestone() {
+        let wholeFloor = Int(estimatedTotalFloors)
+        if wholeFloor > lastReportedFloor {
+            lastReportedFloor = wholeFloor
+            triggerHaptic(.floorMilestone)
+        }
+    }
+
+    private func effectiveActiveSeconds() -> Int {
+        let stepEstimated = Int(Double(totalSteps) / 1.8)
+        return max(activeDurationSeconds, stepEstimated)
+    }
+
+    /// Physics-based stair climbing energy:
+    /// Mechanical potential energy (m*g*h / ~22% human efficiency) + cardio/basal climbing cost.
     private func recalculateCalories() {
-        guard totalSteps > 0, activeDurationSeconds > 0 else {
+        guard totalSteps > 0 || totalClimbMeters > 0.5 else {
             estimatedCaloriesKcal = 0
             return
         }
         let weight = store?.config.userWeightKg ?? 70.0
         let load = max(0.0, store?.config.extraLoadKg ?? 0.0)
-        let hours = Double(activeDurationSeconds) / 3600.0
-        estimatedCaloriesKcal = 8.5 * (weight + load) * hours
+        let totalMassKg = weight + load
+
+        let metersPerFloor = max(1.0, store?.config.metersPerFloor ?? 3.0)
+        let climbMeters = hasAltimeter ? totalClimbMeters : (estimatedTotalFloors * metersPerFloor)
+
+        let potentialKcal = (totalMassKg * 9.81 * climbMeters) / (4184.0 * 0.22)
+        let activeHours = Double(effectiveActiveSeconds()) / 3600.0
+        let cardioBaseKcal = 2.0 * totalMassKg * activeHours
+
+        estimatedCaloriesKcal = potentialKcal + cardioBaseKcal
     }
 
     private enum HapticType { case floorMilestone, elevator, newSet }

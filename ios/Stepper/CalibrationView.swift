@@ -21,7 +21,15 @@ struct CalibrationView: View {
                 }
 
                 Section("个人与负重参数") {
-                    Stepper("每层台阶数：\(store.config.stepsPerFloor) 步", value: $store.config.stepsPerFloor, in: 10...30)
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text("每层楼高度（气压计折算）")
+                            Spacer()
+                            Text(String(format: "%.1f 米/层", store.config.metersPerFloor)).bold()
+                        }
+                        Slider(value: $store.config.metersPerFloor, in: 2.4...4.5, step: 0.1)
+                    }
+                    Stepper("每层台阶数（兜底）：\(store.config.stepsPerFloor) 步", value: $store.config.stepsPerFloor, in: 10...30)
                     VStack(alignment: .leading) {
                         HStack {
                             Text("体重")

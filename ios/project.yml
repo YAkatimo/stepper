@@ -7,8 +7,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     PRODUCT_BUNDLE_IDENTIFIER: com.stepper.app
-    MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "1.3.0"
+    CURRENT_PROJECT_VERSION: "4"
     CODE_SIGN_ENTITLEMENTS: Stepper/Stepper.entitlements
 targets:
   Stepper:
