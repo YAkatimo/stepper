@@ -4,6 +4,7 @@ import SwiftUI
 struct StepperApp: App {
     @StateObject private var store = WorkoutStore()
     @StateObject private var manager = StairWorkoutManager()
+    @StateObject private var healthSync = HealthSyncManager()
 
     var body: some Scene {
         WindowGroup {
@@ -23,9 +24,11 @@ struct StepperApp: App {
             }
             .environmentObject(store)
             .environmentObject(manager)
+            .environmentObject(healthSync)
             .preferredColorScheme(.dark)
             .onAppear {
-                manager.attach(store: store)
+                manager.attach(store: store, healthSync: healthSync)
+                healthSync.refreshAuthorizationStatus()
             }
         }
     }

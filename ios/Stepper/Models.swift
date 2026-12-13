@@ -38,4 +38,5 @@ struct CalibrationConfig: Codable, Equatable {
     var autoSplitSeconds: Int = 15
     var elevatorDownThresholdG: Double = -0.02
     var hapticEnabled: Bool = true
+    var syncToAppleHealth: Bool = true
 }

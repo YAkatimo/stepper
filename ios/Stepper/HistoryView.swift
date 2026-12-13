@@ -2,11 +2,18 @@ import SwiftUI
 
 struct HistoryView: View {
     @EnvironmentObject var store: WorkoutStore
+    @EnvironmentObject var healthSync: HealthSyncManager
     @State private var expandedIds: Set<UUID> = []
+    @State private var syncBanner: String?
 
     var body: some View {
         NavigationStack {
             List {
+                if let syncBanner {
+                    Text(syncBanner)
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
                 summarySection
                 if store.sessions.isEmpty {
                     Text("暂无爬楼记录，完成锻炼并保存后会显示在这里")
@@ -78,6 +85,32 @@ struct HistoryView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+            }
+
+            if expanded {
+                Divider()
+                HStack(spacing: 10) {
+                    Button {
+                        Task {
+                            let ok = await healthSync.saveWorkout(session)
+                            syncBanner = ok ? "已写入苹果健康" : healthSync.statusMessage
+                        }
+                    } label: {
+                        Label("同步到苹果健康", systemImage: "heart.fill")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.pink)
+
+                    Button {
+                        healthSync.openShortcutSync(for: session)
+                    } label: {
+                        Label("快捷指令同步", systemImage: "bolt.fill")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.blue)
                 }
             }
         }

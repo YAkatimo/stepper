@@ -7,8 +7,9 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     PRODUCT_BUNDLE_IDENTIFIER: com.stepper.app
-    MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "3"
+    CODE_SIGN_ENTITLEMENTS: Stepper/Stepper.entitlements
 targets:
   Stepper:
     type: application
@@ -20,6 +21,8 @@ targets:
       properties:
         CFBundleDisplayName: 梯步 Stepper
         NSMotionUsageDescription: 用于识别爬楼梯步态、气压高度变化与电梯下行状态
+        NSHealthShareUsageDescription: 用于检查苹果健康同步授权状态
+        NSHealthUpdateUsageDescription: 用于将爬楼梯锻炼记录与消耗热量写入苹果健康和健身
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

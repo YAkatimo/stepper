@@ -29,6 +29,7 @@ final class StairWorkoutManager: ObservableObject {
     private let motionManager = CMMotionManager()
 
     private var store: WorkoutStore?
+    private var healthSync: HealthSyncManager?
     private var timer: Timer?
     private var workoutStartDate = Date()
     private var currentSetStartDate = Date()
@@ -43,8 +44,9 @@ final class StairWorkoutManager: ObservableObject {
     private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
     private let notifyFeedback = UINotificationFeedbackGenerator()
 
-    func attach(store: WorkoutStore) {
+    func attach(store: WorkoutStore, healthSync: HealthSyncManager) {
         self.store = store
+        self.healthSync = healthSync
     }
 
     func startCalibrationPreview() {
@@ -131,6 +133,11 @@ final class StairWorkoutManager: ObservableObject {
                 sets: completedSets
             )
             store.addSession(session)
+            if store.config.syncToAppleHealth, let healthSync {
+                Task {
+                    _ = await healthSync.saveWorkout(session)
+                }
+            }
         }
 
         timer?.invalidate()

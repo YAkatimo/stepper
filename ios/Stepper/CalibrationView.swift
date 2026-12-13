@@ -3,6 +3,7 @@ import SwiftUI
 struct CalibrationView: View {
     @EnvironmentObject var store: WorkoutStore
     @EnvironmentObject var manager: StairWorkoutManager
+    @EnvironmentObject var healthSync: HealthSyncManager
 
     var body: some View {
         NavigationStack {
@@ -50,6 +51,26 @@ struct CalibrationView: View {
                         Slider(value: $store.config.elevatorDownThresholdG, in: -0.08...(-0.005), step: 0.005)
                     }
                     Toggle("轻微震动提示", isOn: $store.config.hapticEnabled)
+                }
+
+                Section("苹果健康与健身同步") {
+                    Toggle("结束锻炼后自动同步到苹果健康", isOn: $store.config.syncToAppleHealth)
+                    HStack {
+                        Text("HealthKit 状态")
+                        Spacer()
+                        Text(healthSync.statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(healthSync.isAuthorized ? .green : .orange)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    Button("请求 / 检查苹果健康写入权限") {
+                        Task {
+                            _ = await healthSync.requestAuthorization()
+                        }
+                    }
+                    Text("提示：如果免费侧载签名被苹果限制了 HealthKit 权限，可在「记录」页展开任意锻炼，点击「通过快捷指令记入健康」作为备用同步方式。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("传感器支持情况") {
